@@ -112,6 +112,24 @@ test('后台生命周期、收纳、恢复与关闭流程（Chrome API 合约模
   });
 });
 
+test('重载时只有窗口和标签同时匹配并且仍最小化才恢复收纳', async()=>{
+  for (const [tabId, windowId, state, recover] of [
+    [41, 2, 'minimized', true], [42, 2, 'minimized', false],
+    [41, 3, 'minimized', false], [41, 2, 'normal', false]
+  ]) {
+    const fixture=createChrome(); globalThis.chrome=fixture.api;
+    fixture.seed([{id:41,windowId:2},{id:42,windowId:3}]);
+    await fixture.api.windows.update(2,{state});
+    await fixture.api.storage.local.set({storageAnchor:{tabId,windowId}});
+    await import(`../extension/background.js?anchor=${tabId}-${windowId}-${state}`);
+    const trash=await fixture.message('GET_TRASH');
+    assert.deepEqual(trash.tabs.map(t=>t.id),recover?[41]:[]);
+    const markers=[...fixture.tabs.values()].filter(t=>t.url===fixture.api.runtime.getURL('storage.html'));
+    assert.equal(markers.length,recover?1:0);
+    if (!recover) assert.equal((await fixture.api.storage.local.get('storageAnchor')).storageAnchor,undefined);
+  }
+});
+
 test('旧分组迁移到收纳窗口，丢失会话后仍可识别并跨窗口取回', async()=>{
   const fixture=createChrome(); globalThis.chrome=fixture.api;
   fixture.seed([{id:21},{id:22,active:true,windowId:2}]);

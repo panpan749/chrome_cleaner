@@ -42,7 +42,7 @@ const server = createServer(async(req,res)=>{
       res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>我的阅读页面</title><body style="font:16px sans-serif;color:#43553d;background:#fafbf7;padding:80px"><h1>读一篇文章，留一点空白。</h1><p>这里是用于验证浮动开关的本地测试网页。</p><button id="read-button">继续阅读</button><div style="height:1400px"></div></body></html>');return;
     }
     const root=path.resolve('extension'),file=path.resolve(root,`.${decodeURIComponent(url.pathname)}`);
-    if(!file.startsWith(`${root}/`))throw new Error('Invalid path');
+    if(!file.startsWith(root + path.sep))throw new Error('Invalid path');
     const content=await readFile(file);const type={'.js':'text/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.png':'image/png'}[path.extname(file)];
     res.setHeader('Content-Type',type||'application/octet-stream');res.end(content);
   } catch(error) {res.statusCode=req.url==='/api'?200:404;res.end(JSON.stringify({ok:false,error:error.message}));}
@@ -71,9 +71,33 @@ await mkdir('artifacts',{recursive:true});
 try {
   const page=await context.newPage(), errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(`${base}/fixture`); await page.addScriptTag({path:'extension/content.js'});
+  await page.goto(`${base}/fixture`);
+  // A v0.3.2 host survives extension reload, even though its script is gone.
+  await page.evaluate(() => {
+    const stale = document.createElement('div');
+    stale.id='plump-fish-widget';
+    stale.style.cssText='position:fixed;width:184px;height:132px;z-index:2147483646;pointer-events:none';
+    document.documentElement.append(stale);
+  });
+  await page.addScriptTag({path:'extension/content.js'});
   await page.locator('#plump-fish-widget .bin').waitFor();
+  const widget = await page.locator('#plump-fish-widget').elementHandle();
+  await page.addScriptTag({path:'extension/content.js'});
+  assert.equal(await page.locator('#plump-fish-widget').count(),1);
+  assert.ok(await widget.evaluate(el=>el.isConnected && el.hasAttribute('data-plump-fish')));
+  pass('重载替换旧桌宠，重复注入仍只有一个实例');
   await page.waitForFunction(()=>document.querySelector('#plump-fish-widget').shadowRoot.querySelector('.bin-count').textContent==='2');
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.locator('.fish-home:not(.no-motion)').waitFor({timeout:3500});
+  const layer = () => page.locator('.pet').evaluate(el => {
+    const css = getComputedStyle(el);
+    return [css.filter, css.willChange];
+  });
+  assert.deepEqual(await layer(), ['none','transform']);
+  await page.locator('.pet').hover();
+  assert.deepEqual(await layer(), ['none','transform']);
+  await page.mouse.move(10,10);
+  pass('待机和悬停不使用实时投影，动画复用变换图层');
   const bounds=await page.locator('#plump-fish-widget').boundingBox();
   assert.equal(bounds.y,8); assert.equal(bounds.x+184,1440-14);
   assert.equal(await page.locator('.trash-panel').isVisible(),false);
@@ -131,10 +155,13 @@ try {
   await page.locator('.stage.collecting').waitFor({state:'detached'}); pass('收纳使用真实标题卡片、走路序列帧和入桶动画，完成后复位');
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.locator('.no-motion').waitFor();
+  assert.deepEqual(await layer(), ['none','auto']);
   fixture.notices.push({id:1,message:{type:'FISH_COLLECTED',count:1,titles:['不会动画']}});
   await page.waitForFunction(()=>document.querySelector('#plump-fish-widget').shadowRoot.querySelector('.fish-home').classList.contains('no-motion'));
   assert.equal(await page.locator('.stage.collecting').count(),0); pass('减少动态效果偏好关闭桌宠和搬运动画');
   await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.locator('.fish-home:not(.no-motion)').waitFor();
+  assert.deepEqual(await layer(), ['none','transform']);
   const options=await context.newPage();options.on('pageerror',e=>errors.push(e.message));
   await options.goto(`${base}/options.html`);await options.waitForFunction(()=>document.getElementById('idle-minutes').value==='60');
   await options.locator('#idle-minutes').fill('90');await options.locator('#sites').fill('https://github.com/my-repo');

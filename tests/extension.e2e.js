@@ -40,7 +40,26 @@ try {
   assert.equal((await worker.evaluate(id=>chrome.windows.get(id),storageWindowId)).state,'minimized');
   assert.ok(state.tabs.filter(t=>t.trashedAt).every(t=>t.windowId===storageWindowId));
   pass('收纳到独立最小化窗口，不创建顶部回收站、不休眠');
-  await pages[4].mouse.click(1396,81); await pages[4].mouse.click(1250,290);
+  await pages[4].mouse.click(1396,81);
+  // Native tabs can change order. Wait for the exact row in the closed
+  // shadow tree before sending a trusted click through the browser.
+  const row = await options.evaluate(async ([tabId, targetId]) => {
+    const [{result}] = await chrome.scripting.executeScript({
+      target: {tabId}, args: [targetId],
+      func: async id => {
+        const root = chrome.dom.openOrClosedShadowRoot(document.getElementById('plump-fish-widget'));
+        for (let i = 0; i < 50; i++) {
+          const box = root?.querySelector(`.trash-tab[data-tab-id="${id}"]`)?.getBoundingClientRect();
+          if (box?.width) return [box.x + box.width / 2, box.y + box.height / 2];
+          await new Promise(resolve=>setTimeout(resolve, 100));
+        }
+      }
+    });
+    return result;
+  }, [ids[4],ids[2]]);
+  assert.ok(row, 'Missing collected tab in the trash panel');
+  await pages[4].mouse.click(...row);
+  await options.waitForFunction(async id=>(await chrome.tabs.get(id)).active,ids[2],{polling:100,timeout:5000});
   state=await send('GET_STATE');assert.equal(state.tabs.find(t=>t.id===ids[2]).active,true);assert.equal(state.tabs.find(t=>t.id===ids[2]).trashedAt,undefined);assert.equal(await pages[2].evaluate(()=>window.keptValue),'页面未刷新');
   assert.equal(state.tabs.find(t=>t.id===ids[2]).windowId,state.tabs.find(t=>t.id===ids[4]).windowId);pass('点击垃圾桶移回当前窗口，保留页面内存状态');
   await pages[4].bringToFront();
@@ -54,5 +73,25 @@ try {
   const cdp=await context.newCDPSession(options);await cdp.send('ServiceWorker.enable');await cdp.send('ServiceWorker.stopAllWorkers');
   assert.ok((await send('GET_STATE')).tabs.find(t=>t.id===ids[2])?.trashedAt);pass('后台重启并丢失会话记录后，从收纳窗口恢复垃圾桶');
   await pages[4].bringToFront();await pages[4].mouse.click(1396,81);await pages[4].screenshot({path:'artifacts/native-trash.png'});
+  // In a fresh test profile a command-line extension is disabled on reload
+  // until the profile permits unpacked extensions.
+  const manager = await context.newPage();
+  await manager.goto('chrome://extensions/');
+  const devMode = manager.locator('extensions-toolbar #devMode');
+  if (await devMode.getAttribute('aria-pressed') === 'false') await devMode.click();
+  await manager.close();
+  const current = pages[4];
+  const oldHost = await current.locator('#plump-fish-widget').elementHandle();
+  await current.evaluate(()=>{ window.keptValue = '重载不刷新网页'; });
+  await options.evaluate(()=>{setTimeout(()=>chrome.runtime.reload(),100);});
+  await current.waitForFunction(old=>!old.isConnected && document.querySelectorAll('#plump-fish-widget[data-plump-fish]').length===1,oldHost,{timeout:10000});
+  assert.equal(await current.evaluate(()=>window.keptValue),'重载不刷新网页');
+  pass('原生扩展重新加载后替换旧桌宠，无需刷新网页');
+  const reopened = await context.newPage();
+  await reopened.goto(`chrome-extension://${id}/options.html`);
+  const after = await reopened.evaluate(async ()=>(await chrome.runtime.sendMessage({type:'GET_STATE'})).data);
+  assert.equal(after.settings.idleMinutes,90);
+  assert.ok(after.tabs.find(t=>t.id===ids[2])?.trashedAt, 'Reload lost the storage window');
+  pass('原生重载保留配置和已收纳的标签');
   console.log(`${checks} native Chrome extension checks passed.`);
 } finally {await context.close();await rm(profile,{recursive:true,force:true});}

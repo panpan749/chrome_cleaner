@@ -15,7 +15,7 @@ async function persist() {
 async function init() {
   if (ready) return;
   const [local, session, tabs, groups] = await Promise.all([
-    chrome.storage.local.get(['settings', 'totalCollected']), chrome.storage.session.get('records'),
+    chrome.storage.local.get(['settings', 'totalCollected', 'storageAnchor']), chrome.storage.session.get('records'),
     chrome.tabs.query({}), chrome.tabGroups.query({ title: GROUP_TITLE })
   ]);
   settings = normalizeSettings(local.settings || DEFAULTS);
@@ -23,6 +23,17 @@ async function init() {
   records = session.records || {};
   const marker = tabs.find(tab => tab.url === storageUrl());
   storageWindowId = marker?.windowId ?? null;
+  // A reload closes storage.html but leaves the collected web tabs alive.
+  // Never identify a storage window by its minimized state alone.
+  const anchor = local.storageAnchor;
+  if (!marker && anchor && !session.records) {
+    const match = tabs.find(t => t.id === anchor.tabId && t.windowId === anchor.windowId && !t.incognito && webUrl(t.url));
+    const win = match && await chrome.windows.get(match.windowId).catch(() => null);
+    if (win?.type === 'normal' && win.state === 'minimized' && !win.incognito) {
+      const replacement = await chrome.tabs.create({ windowId: win.id, url: storageUrl(), index: 0, active: true });
+      storageWindowId = replacement.windowId;
+    } else await chrome.storage.local.remove('storageAnchor');
+  }
   const groupIds = new Set(groups.map(group => group.id));
   const alive = new Set(tabs.map(tab => String(tab.id)));
   for (const id of Object.keys(records)) if (!alive.has(id)) delete records[id];

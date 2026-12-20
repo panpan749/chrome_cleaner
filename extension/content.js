@@ -1,7 +1,18 @@
 (() => {
   const popup = document.documentElement.hasAttribute('data-fish-popup');
-  if (document.getElementById('plump-fish-widget')) return;
+  // An extension reload invalidates the old isolated world but can leave its
+  // closed shadow tree in the page. Only replace a host that belongs to us.
+  const owner = Symbol.for('plump-fish.content');
+  const previous = document.getElementById('plump-fish-widget');
+  if (previous) {
+    const legacy = previous.parentElement === document.documentElement &&
+      previous.style.width === '184px' && previous.style.height === '132px' &&
+      previous.style.zIndex === '2147483646' && previous.style.pointerEvents === 'none';
+    if (previous[owner] || (!previous.hasAttribute('data-plump-fish') && !legacy)) return;
+  }
   const host = document.createElement('div'); host.id = 'plump-fish-widget';
+  host[owner] = true;
+  host.setAttribute('data-plump-fish', '');
   host.style.cssText = popup ? 'display:block;' : 'all:initial;position:fixed;top:8px;right:14px;width:184px;height:132px;z-index:2147483646;pointer-events:none;color-scheme:light;';
   // Keep cross-tab titles and controls private from the host website.
   const shadow = host.attachShadow({ mode: popup ? 'open' : 'closed' });
@@ -96,7 +107,7 @@
         if (!drag || event.pointerId !== drag.pointerId) return;
         const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
         if (!drag.moved && Math.hypot(dx, dy) < 6) return;
-        if (!drag.moved) { drag.moved = true; stopParade(); clearTimeout(animationTimer); pet.classList.remove('idle-stretch'); $('.stage').classList.add('dragging'); }
+        if (!drag.moved) { drag.moved = true; stopParade(); stopIdle(); $('.stage').classList.add('dragging'); }
         event.preventDefault(); moveTo(drag.left + dx, drag.top + dy);
       });
       target.addEventListener('pointerup', event => { if (event.pointerId === drag?.pointerId) finishDrag(); });
@@ -152,8 +163,8 @@
     $('.quick-protection').title = widget.siteProtected ? '此网站已被整站保护，请在配置中修改' : widget.whitelisted ? '已保护当前页，点击取消白名单' : '点击加入白名单，保护当前页';
     $('.protect-help').textContent = !supported ? '这个页面不支持保护，打开普通网页试试。' : widget.siteProtected ? '已启用整站保护，可在配置里修改。' : widget.whitelisted ? '这个标签已被保护，放心放着吧。' : '打开后，大肥鱼就不会收走这个标签。';
     $('.running-label').textContent = settings.enabled ? `${settings.idleMinutes} 分钟没用，就收好` : '大肥鱼休息中';
-    setCount(widget.trashCount); $('.fish-home').classList.toggle('no-motion', !settings.animations || reducedMotion.matches);
-    if (!settings.animations || reducedMotion.matches) stopParade();
+    setCount(widget.trashCount);
+    syncMotion();
     positionPanels();
   }
   function renderTrash() {
@@ -192,25 +203,46 @@
   function stopParade() {
     clearInterval(walkTimer); clearTimeout(paradeEnd); walkTimer = undefined; $('.stage').classList.remove('collecting'); sprite.classList.remove('walking'); sprite.style.removeProperty('background-position'); $('.carried-tab').hidden = true; $('.speech').hidden = true;
   }
+  function canAnimate() {
+    return !popup && !disposed && settings?.showWidget && settings.animations &&
+      !reducedMotion.matches && !document.hidden && !document.fullscreenElement;
+  }
+  function stopIdle() {
+    clearTimeout(animationTimer); animationTimer = undefined;
+    clearTimeout(blinkTimer);
+    sprite.classList.remove('blink');
+    pet.classList.remove('idle-stretch');
+  }
+  function syncMotion() {
+    const enabled = canAnimate();
+    $('.fish-home').classList.toggle('no-motion', !enabled);
+    if (!enabled) { stopIdle(); stopParade(); }
+    else if (!animationTimer) scheduleIdle();
+  }
   async function parade(message) {
-    if (popup || drag || document.hidden || host.style.display === 'none' || !settings?.animations || reducedMotion.matches) return;
+    if (drag || !canAnimate()) return;
     const image = new Image(); image.src = chrome.runtime.getURL('assets/dafeiyu-walk.png'); await image.decode();
-    if (disposed || drag || document.hidden || !settings?.animations || reducedMotion.matches) return;
-    stopParade(); clearTimeout(animationTimer); $('.carried-title').textContent = message.titles?.[0] || '闲置标签'; $('.carried-tab').hidden = false;
+    if (drag || !canAnimate()) return;
+    stopParade(); stopIdle(); $('.carried-title').textContent = message.titles?.[0] || '闲置标签'; $('.carried-tab').hidden = false;
     showSpeech(message.count > 1 ? `${message.count} 个，统统收好～` : '这个先替你收好～'); sprite.classList.add('walking'); let frame = 0;
     const step = () => { sprite.style.backgroundPosition = `${-(frame % 4) * 112}px ${-Math.floor(frame / 4) * 112}px`; frame = (frame + 1) % 16; };
     step(); walkTimer = setInterval(step, 90); void $('.stage').offsetWidth; $('.stage').classList.add('collecting');
     paradeEnd = setTimeout(() => { stopParade(); scheduleIdle(); }, 3400);
   }
   function scheduleIdle() {
-    clearTimeout(animationTimer); animationTimer = setTimeout(() => {
-      if (!popup && !drag && settings?.animations && !reducedMotion.matches && !document.hidden && !walkTimer) {
-        sprite.classList.add('blink'); clearTimeout(blinkTimer); blinkTimer = setTimeout(() => sprite.classList.remove('blink'), 180);
-        $('.pet').classList.remove('idle-stretch'); void $('.pet').offsetWidth; $('.pet').classList.add('idle-stretch');
-      }
+    if (!canAnimate() || drag || walkTimer || animationTimer) return;
+    animationTimer = setTimeout(() => {
+      animationTimer = undefined;
+      if (!canAnimate() || drag || walkTimer) return;
+      sprite.classList.add('blink');
+      blinkTimer = setTimeout(() => sprite.classList.remove('blink'), 180);
+      pet.classList.add('idle-stretch');
       scheduleIdle();
     }, 6000 + Math.random() * 7000);
   }
+  pet.addEventListener('animationend', event => {
+    if (event.animationName === 'stretch') pet.classList.remove('idle-stretch');
+  });
   $('.bin').addEventListener('click', () => panel.hidden ? openTrash() : closeTrash()); $('.drawer-handle').addEventListener('click', toggleDrawer);
   $('.close-panel').addEventListener('click', closeTrash); $('.search input').addEventListener('input', renderTrash);
   $('.settings-button').addEventListener('click', () => send('OPEN_SETTINGS').catch(error => announce(error.message,true)));
@@ -235,7 +267,10 @@
   function activity(event) { if (!event.isTrusted || document.hidden || Date.now() - lastActivity < 15000 || event.composedPath().includes(host)) return; lastActivity = Date.now(); send('ACTIVITY').catch(() => {}); }
   if (!popup) {
     for (const type of ['pointerdown','keydown','scroll']) document.addEventListener(type, activity, { capture: true, passive: true, signal: controller.signal });
-    document.addEventListener('visibilitychange', () => { if (document.hidden) stopParade(); else { send('ACTIVITY').catch(() => {}); refreshWidget().catch(() => {}); } }, { signal: controller.signal });
+    document.addEventListener('visibilitychange', () => {
+      syncMotion();
+      if (!document.hidden) { send('ACTIVITY').catch(() => {}); refreshWidget().catch(() => {}); }
+    }, { signal: controller.signal });
     document.addEventListener('fullscreenchange', () => refreshWidget().catch(() => {}), { signal: controller.signal });
   }
   function onMessage(message) { if (message.type === 'REFRESH_WIDGET') refreshWidget().catch(() => {}); if (message.type === 'FISH_COLLECTED') { parade(message).catch(() => {}); refreshWidget().catch(() => {}); if (!panel.hidden) refreshTrash().catch(() => {}); } }
@@ -250,8 +285,11 @@
   async function mount() {
     const css = await (await fetch(chrome.runtime.getURL('pet.css'))).text(), sheet = new CSSStyleSheet();
     sheet.replaceSync(css.replaceAll('__IDLE__', chrome.runtime.getURL('assets/dafeiyu-idle.png')).replaceAll('__WALK__', chrome.runtime.getURL('assets/dafeiyu-walk.png'))); shadow.adoptedStyleSheets = [sheet];
-    (popup ? document.body : document.documentElement).append(host); await loadPosition(); await refreshWidget();
-    if (popup) { drawer.hidden = false; await openTrash(); } else { scheduleIdle(); send('ACTIVITY').catch(() => {}); }
+    if (document.getElementById(host.id) !== previous) return dispose();
+    if (previous) previous.replaceWith(host);
+    else (popup ? document.body : document.documentElement).append(host);
+    await loadPosition(); await refreshWidget();
+    if (popup) { drawer.hidden = false; await openTrash(); } else { send('ACTIVITY').catch(() => {}); }
   }
   mount().catch(error => { if (popup) document.body.textContent = `加载失败：${error.message}`; else dispose(); });
 })();

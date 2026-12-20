@@ -12,6 +12,7 @@ export function createChrome() {
     return {
       async get(keys) { return copy(keys == null ? data : Object.fromEntries((Array.isArray(keys)?keys:[keys]).filter(k=>k in data).map(k=>[k,data[k]]))); },
       async set(patch) { const changes = {}; for (const [key,value] of Object.entries(patch)) { changes[key]={oldValue:data[key],newValue:copy(value)}; data[key]=copy(value); } storageChanges.emit(changes,name); },
+      async remove(keys) { for (const key of [].concat(keys)) delete data[key]; },
       async clear() { data = {}; }
     };
   };
